@@ -12,7 +12,7 @@
     "dev:server": "pnpm --filter @brain-hub/server dev",
     "dev:web": "pnpm --filter @brain-hub/web dev",
     "dev:node": "pnpm --filter @brain-hub/node-agent start",
-    "build": "pnpm -r --workspace-concurrency=1 build",
+    "build": "pnpm --filter @brain-hub/protocol build && pnpm --filter @brain-hub/db build && pnpm --filter @brain-hub/server build && pnpm --filter @brain-hub/node-agent build && pnpm --filter @brain-hub/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest",
