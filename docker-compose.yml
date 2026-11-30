@@ -1,0 +1,18 @@
+services:
+  brain-hub:
+    build: .
+    container_name: brain-hub
+    restart: unless-stopped
+    ports:
+      - "${BRAIN_HUB_PORT:-3777}:3777"
+    env_file:
+      - .env
+    environment:
+      BRAIN_HUB_HOST: 0.0.0.0
+      BRAIN_HUB_PORT: 3777
+      BRAIN_HUB_DB_PATH: /data/brain-hub.db
+    volumes:
+      - brain_hub_data:/data
+
+volumes:
+  brain_hub_data:

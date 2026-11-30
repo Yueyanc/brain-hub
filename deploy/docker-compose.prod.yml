@@ -1,0 +1,22 @@
+name: brain-hub
+
+services:
+  brain-hub:
+    image: ${BRAIN_HUB_IMAGE:-ghcr.io/yueyanc/brain-hub:latest}
+    container_name: brain-hub
+    restart: unless-stopped
+    ports:
+      - "${BRAIN_HUB_BIND_ADDR:-127.0.0.1:3670}:3777"
+    env_file:
+      - .env
+    environment:
+      BRAIN_HUB_HOST: 0.0.0.0
+      BRAIN_HUB_PORT: 3777
+      BRAIN_HUB_DB_PATH: /data/brain-hub.db
+      TZ: Asia/Shanghai
+    volumes:
+      - ./data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

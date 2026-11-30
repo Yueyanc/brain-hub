@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, Push GHCR Image & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve and validate SemVer tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag '${TAG}'. Expected vMAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          PRERELEASE="false"
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          IMAGE_REPO="ghcr.io/${GITHUB_REPOSITORY,,}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "image_repo=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Run full quality gate
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm check
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push immutable versioned Docker image
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          IMAGE_REPO: ${{ steps.meta.outputs.image_repo }}
+          BUILD_DATE: ${{ steps.meta.outputs.build_date }}
+        run: |
+          BUILD_TAGS=(-t "${IMAGE_REPO}:${RELEASE_TAG}")
+          if [[ "${IS_PRERELEASE}" != "true" ]]; then
+            BUILD_TAGS+=(-t "${IMAGE_REPO}:latest")
+          fi
+
+          docker build \
+            --build-arg "VERSION=${RELEASE_TAG}" \
+            --build-arg "COMMIT_SHA=${GITHUB_SHA}" \
+            --build-arg "BUILD_DATE=${BUILD_DATE}" \
+            --build-arg "BUILD_TYPE=release" \
+            --build-arg "GITHUB_REPO=${GITHUB_REPOSITORY}" \
+            "${BUILD_TAGS[@]}" \
+            .
+
+          docker push "${IMAGE_REPO}:${RELEASE_TAG}"
+          if [[ "${IS_PRERELEASE}" != "true" ]]; then
+            docker push "${IMAGE_REPO}:latest"
+          fi
+
+      - name: Package deployment assets & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          mkdir -p .release
+          cp deploy/docker-compose.prod.yml .release/docker-compose.prod.yml
+          cp deploy/brain-hub-ctl.sh .release/brain-hub-ctl.sh
+          cp .env.example .release/.env.example
+          (
+            cd .release
+            sha256sum docker-compose.prod.yml brain-hub-ctl.sh .env.example > checksums.txt
+          )
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" .release/* --clobber
+          else
+            CREATE_ARGS=(--verify-tag --title "${RELEASE_TAG}" --generate-notes)
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${RELEASE_TAG}" .release/* "${CREATE_ARGS[@]}"
+          fi
+          rm -rf .release

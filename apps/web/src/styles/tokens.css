@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --surface-canvas: #f6f6f3;
+  --surface-column: #efefea;
+  --surface-card: #ffffff;
+  --surface-elevated: #ffffff;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --text-primary: #14151a;
+  --text-secondary: #555966;
+  --text-muted: #828794;
+  --accent-indigo: #4f46e5;
+  --accent-emerald: #059669;
+  --accent-amber: #d97706;
+  --accent-rose: #dc2626;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --surface-canvas: #0d0e11;
+    --surface-column: #14161b;
+    --surface-card: #1b1e25;
+    --surface-elevated: #20242d;
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text-primary: #f1f3f8;
+    --text-secondary: #a4abbc;
+    --text-muted: #6c7385;
+  }
+}
+
+:root[data-theme="dark"] {
+  --surface-canvas: #0d0e11;
+  --surface-column: #14161b;
+  --surface-card: #1b1e25;
+  --surface-elevated: #20242d;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #f1f3f8;
+  --text-secondary: #a4abbc;
+  --text-muted: #6c7385;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--surface-canvas);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pressable {
+  transition: transform 150ms var(--ease-out), background-color 150ms ease, border-color 150ms ease,
+    color 150ms ease;
+}
+
+.pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.card-surface {
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  transition: transform 180ms var(--ease-out), box-shadow 180ms var(--ease-out),
+    border-color 160ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card-surface:hover {
+    border-color: var(--border-strong);
+    box-shadow: 0 6px 20px -10px rgba(15, 23, 42, 0.18);
+  }
+}
+
+.modal-panel {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.drawer-panel {
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 280ms var(--ease-drawer), opacity 220ms var(--ease-out);
+
+  @starting-style {
+    transform: translateX(100%);
+    opacity: 0.7;
+  }
+}
+
+.toast-item {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 260ms var(--ease-out), transform 260ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pressable,
+  .card-surface,
+  .modal-panel,
+  .drawer-panel,
+  .toast-item {
+    transition-duration: 0.01ms !important;
+    transform: none !important;
+  }
+}

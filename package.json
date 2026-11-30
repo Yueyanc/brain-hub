@@ -1,0 +1,27 @@
+{
+  "name": "brain-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @brain-hub/server --filter @brain-hub/web dev",
+    "dev:server": "pnpm --filter @brain-hub/server dev",
+    "dev:web": "pnpm --filter @brain-hub/web dev",
+    "dev:node": "pnpm --filter @brain-hub/node-agent start",
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm build && pnpm typecheck && pnpm test"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
