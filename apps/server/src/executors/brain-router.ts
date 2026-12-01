@@ -1,5 +1,5 @@
 import type { BrainTurn, SendChatTurnInput, Task } from '@brain-hub/protocol';
-import type { ChatRepository, TaskRepository } from '@brain-hub/db';
+import type { ChatRepository, FeishuSyncRepository, TaskRepository } from '@brain-hub/db';
 import type { RealtimeEventBus } from '../realtime/event-bus.js';
 import type { NodeWsGateway } from '../realtime/node-ws-gateway.js';
 import { extractAiTaskDirectives, parseDirectTaskCommand } from './task-command-parser.js';
@@ -22,8 +22,13 @@ export class BrainRouter {
     private readonly taskRepo: TaskRepository,
     private readonly nodeGateway: NodeWsGateway,
     private readonly eventBus: RealtimeEventBus,
-    private readonly geminiConfig: CloudGeminiConfig
+    private readonly geminiConfig: CloudGeminiConfig,
+    private readonly feishuSyncRepo?: FeishuSyncRepository
   ) {}
+
+  hasAvailableEngine(): boolean {
+    return Boolean(this.nodeGateway.selectOnlineNode() || this.geminiConfig.apiKey);
+  }
 
   async runStandalonePrompt(params: {
     title: string;
@@ -148,6 +153,18 @@ export class BrainRouter {
             task.description ? `：${task.description}` : ''
           }`
         );
+      }
+    }
+
+    if (this.feishuSyncRepo) {
+      const knowledgeHits = this.feishuSyncRepo.searchKnowledge(userText, 5);
+      if (knowledgeHits.length > 0) {
+        lines.push('\n已同步的飞书消息与云文档相关片段（参考知识库）：');
+        for (const hit of knowledgeHits) {
+          lines.push(
+            `- [${hit.sourceLabel}] ${hit.title} (${hit.timestamp.slice(0, 16)}): ${hit.snippet}`
+          );
+        }
       }
     }
 

@@ -17,7 +17,8 @@
 - **TriggerRun**: An immutable audit + execution record of one `TaskTrigger` firing. Carries a unique `idempotencyKey`.
 - **ChannelAdapter**: Narrow interface isolating external IM channels (`feishu` today, `wecom` tomorrow) from core domain logic.
 - **BrainNode**: An outbound WebSocket client (`apps/node-agent` / Antigravity Sidecar) connecting from the user's workstation to Brain Hub using `NODE_TOKEN`. Never proxies Google OAuth credentials; only receives task/chat turn instructions and returns results.
-- **BrainSession / BrainTurn**: Persistent conversation threads in the Brain Chat drawer, optionally linked to a local `antigravityConversationId` and citing specific `Task` IDs.
+- **BrainSession / BrainTurn**: Persistent conversation threads in the Brain Chat drawer, optionally linked to a local `antigravityConversationId`, citing specific `Task` IDs, and grounded with FTS5/CJK search hits from synced Feishu messages & docs.
+- **FeishuSyncService / Knowledge Base**: Dual-mode Feishu ingestion engine (`@larksuiteoapi/node-sdk` `WSClient` in OpenAPI mode, `lark-cli event consume` in local mode, plus cursor-based incremental polling for whitelisted chats & cloud docs). Persists `feishu_messages`, `feishu_docs`, `feishu_doc_chunks`, and `sync_cursors` in SQLite (Migration v2) and auto-extracts actionable requests into Kanban tasks with pre-bound confirmable reply triggers.
 
 ## 2. Core Invariants
 

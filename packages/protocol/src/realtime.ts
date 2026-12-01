@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { BrainTurnSchema } from './chat.js';
+import {
+  FeishuDocRecordSchema,
+  FeishuMessageRecordSchema,
+  FeishuSyncStatusSchema
+} from './feishu-sync.js';
 import { ConnectedNodeStatusSchema } from './node-frames.js';
 import { TaskSchema } from './task.js';
 import { TriggerRunSchema } from './trigger.js';
@@ -34,6 +39,18 @@ export const RealtimeEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('node.status.changed'),
     node: ConnectedNodeStatusSchema
+  }),
+  z.object({
+    type: z.literal('feishu.sync.updated'),
+    status: FeishuSyncStatusSchema
+  }),
+  z.object({
+    type: z.literal('feishu.message.synced'),
+    message: FeishuMessageRecordSchema
+  }),
+  z.object({
+    type: z.literal('feishu.doc.synced'),
+    doc: FeishuDocRecordSchema
   }),
   z.object({
     type: z.literal('system.heartbeat'),

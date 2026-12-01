@@ -10,6 +10,7 @@ export type FeishuDriverMode = z.infer<typeof FeishuDriverModeSchema>;
 export const FeishuRecipientSchema = z.object({
   recipientType: FeishuRecipientTypeSchema,
   recipientId: z.string(),
+  chatId: z.string().optional(),
   name: z.string(),
   subtitle: z.string().default(''),
   chatType: z.enum(['p2p', 'group', 'user']).default('group')

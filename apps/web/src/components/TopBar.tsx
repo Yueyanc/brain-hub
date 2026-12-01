@@ -1,6 +1,11 @@
-import type { ConnectedNodeStatus, FeishuChannelStatus } from '@brain-hub/protocol';
+import type {
+  ConnectedNodeStatus,
+  FeishuChannelStatus,
+  FeishuSyncStatus
+} from '@brain-hub/protocol';
 import {
   BellRing,
+  BookOpen,
   Bot,
   Cpu,
   LogOut,
@@ -20,10 +25,12 @@ interface TopBarProps {
   pendingConfirmCount: number;
   onlineNode: ConnectedNodeStatus | null;
   feishuStatus: FeishuChannelStatus | null;
+  feishuSyncStatus: FeishuSyncStatus | null;
   hasUpdate: boolean;
   authRequired: boolean;
   onOpenNewTask: () => void;
   onOpenConfirmDrawer: () => void;
+  onOpenKnowledgeDrawer: () => void;
   onOpenChatDrawer: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
@@ -36,10 +43,12 @@ export function TopBar({
   pendingConfirmCount,
   onlineNode,
   feishuStatus,
+  feishuSyncStatus,
   hasUpdate,
   authRequired,
   onOpenNewTask,
   onOpenConfirmDrawer,
+  onOpenKnowledgeDrawer,
   onOpenChatDrawer,
   onOpenSettings,
   onLogout
@@ -137,6 +146,19 @@ export function TopBar({
               </span>
             </button>
           ) : null}
+
+          <button
+            type="button"
+            onClick={onOpenKnowledgeDrawer}
+            title="飞书消息同步、云文档知识库与自动建卡"
+            className="pressable relative inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-emerald-500" />
+            <span className="hidden sm:inline">飞书同步</span>
+            {feishuSyncStatus?.realtimeState === 'connected' ? (
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            ) : null}
+          </button>
 
           <button
             type="button"

@@ -115,6 +115,92 @@ const MIGRATIONS: readonly Migration[] = [
         updated_at TEXT NOT NULL
       );
     `
+  },
+  {
+    version: 2,
+    name: 'feishu_sync_and_knowledge_base',
+    sql: `
+      CREATE TABLE IF NOT EXISTS feishu_messages (
+        message_id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL,
+        chat_name TEXT NOT NULL DEFAULT '',
+        chat_type TEXT NOT NULL DEFAULT 'group' CHECK (chat_type IN ('p2p', 'group')),
+        sender_id TEXT NOT NULL DEFAULT '',
+        sender_name TEXT NOT NULL DEFAULT '',
+        sender_type TEXT NOT NULL DEFAULT 'user' CHECK (sender_type IN ('user', 'bot')),
+        msg_type TEXT NOT NULL DEFAULT 'text',
+        content TEXT NOT NULL DEFAULT '',
+        mentions_json TEXT NOT NULL DEFAULT '[]',
+        mentioned_owner INTEGER NOT NULL DEFAULT 0,
+        reply_to_message_id TEXT,
+        thread_id TEXT,
+        app_link TEXT NOT NULL DEFAULT '',
+        sent_at TEXT NOT NULL,
+        synced_at TEXT NOT NULL,
+        task_extraction_status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (task_extraction_status IN ('pending', 'extracted', 'skipped', 'ignored', 'failed')),
+        extracted_task_id TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_feishu_messages_chat_sent
+        ON feishu_messages (chat_id, sent_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_feishu_messages_sent
+        ON feishu_messages (sent_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_feishu_messages_extraction
+        ON feishu_messages (task_extraction_status, sent_at DESC);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS feishu_messages_fts USING fts5(
+        message_id UNINDEXED,
+        chat_name,
+        sender_name,
+        content
+      );
+
+      CREATE TABLE IF NOT EXISTS feishu_docs (
+        doc_token TEXT PRIMARY KEY,
+        doc_type TEXT NOT NULL DEFAULT 'docx'
+          CHECK (doc_type IN ('docx', 'doc', 'wiki', 'sheet', 'file')),
+        title TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        owner_name TEXT NOT NULL DEFAULT '',
+        revision_id TEXT,
+        remote_updated_at TEXT,
+        content_markdown TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL DEFAULT '',
+        chunk_count INTEGER NOT NULL DEFAULT 0,
+        synced_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_feishu_docs_updated
+        ON feishu_docs (updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS feishu_doc_chunks (
+        id TEXT PRIMARY KEY,
+        doc_token TEXT NOT NULL REFERENCES feishu_docs(doc_token) ON DELETE CASCADE,
+        chunk_index INTEGER NOT NULL,
+        heading TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_feishu_doc_chunks_doc
+        ON feishu_doc_chunks (doc_token, chunk_index ASC);
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS feishu_doc_chunks_fts USING fts5(
+        doc_token UNINDEXED,
+        chunk_index UNINDEXED,
+        title,
+        heading,
+        content
+      );
+
+      CREATE TABLE IF NOT EXISTS sync_cursors (
+        cursor_key TEXT PRIMARY KEY,
+        cursor_value TEXT NOT NULL,
+        last_synced_at TEXT NOT NULL,
+        meta_json TEXT NOT NULL DEFAULT '{}'
+      );
+    `
   }
 ];
 

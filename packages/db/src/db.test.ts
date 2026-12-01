@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  FeishuSyncRepository,
   openBrainDatabase,
   TaskRepository,
   TriggerRepository,
@@ -116,5 +117,67 @@ describe('@brain-hub/db repositories', () => {
     const cancelled = triggers.cancelPendingRunsForTask(task.id);
     expect(cancelled).toEqual([pendingRun.id]);
     expect(triggers.getRunById(pendingRun.id)?.status).toBe('cancelled');
+  });
+
+  it('deduplicates synced Feishu messages, chunks docs, and searches unified knowledge (FTS5 + CJK)', () => {
+    const db = createDb();
+    const syncRepo = new FeishuSyncRepository(db);
+
+    const first = syncRepo.upsertMessage({
+      id: 'om_msg_1',
+      chatId: 'oc_dev',
+      chatName: '核心研发群',
+      chatType: 'group',
+      senderId: 'ou_alice',
+      senderName: '林同学',
+      senderType: 'user',
+      msgType: 'text',
+      content: '@陈卓 麻烦今天内修复一下 Redis 连接池超时告警',
+      mentionedOwner: true,
+      sentAt: '2026-12-01T08:00:00.000Z'
+    });
+    expect(first.inserted).toBe(true);
+
+    // Re-inserting same message_id does not duplicate
+    const dup = syncRepo.upsertMessage({
+      id: 'om_msg_1',
+      chatId: 'oc_dev',
+      chatName: '核心研发群',
+      content: '@陈卓 麻烦今天内修复一下 Redis 连接池超时告警',
+      sentAt: '2026-12-01T08:00:00.000Z'
+    });
+    expect(dup.inserted).toBe(false);
+
+    // Upsert a multi-heading Feishu cloud doc
+    const docRes = syncRepo.upsertDoc({
+      docToken: 'docx_arch_001',
+      docType: 'docx',
+      title: '支付网关灰度发布手册',
+      url: 'https://example.feishu.cn/docx/docx_arch_001',
+      revisionId: '12',
+      contentMarkdown: [
+        '# 灰度流程',
+        '第一步先切 5% 流量并监控 Redis 连接池延迟。',
+        '',
+        '## 回滚手册',
+        '若 P99 超过 300ms，立即执行 brain-hub-ctl.sh rollback。'
+      ].join('\n')
+    });
+    expect(docRes.changed).toBe(true);
+    expect(docRes.doc.chunkCount).toBe(2);
+
+    // Unified search finds both CJK and English terms across messages and docs
+    const hits = syncRepo.searchKnowledge('Redis', 10);
+    expect(hits.some(h => h.kind === 'message' && h.id === 'om_msg_1')).toBe(true);
+    expect(hits.some(h => h.kind === 'doc' && h.id === 'docx_arch_001')).toBe(true);
+
+    const cjkHits = syncRepo.searchKnowledge('灰度发布', 10);
+    expect(cjkHits.some(h => h.kind === 'doc' && h.id === 'docx_arch_001')).toBe(true);
+
+    // Sync cursors persist cleanly
+    syncRepo.setCursor('feishu:chat:oc_dev', '2026-12-01T08:00:00.000Z');
+    expect(syncRepo.getCursor('feishu:chat:oc_dev')?.cursorValue).toBe('2026-12-01T08:00:00.000Z');
+    expect(syncRepo.getStats().totalMessages).toBe(1);
+    expect(syncRepo.getStats().totalDocs).toBe(1);
   });
 });

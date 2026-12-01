@@ -5,6 +5,9 @@ import type {
   ConnectedNodeStatus,
   CreateTaskInput,
   FeishuChannelStatus,
+  FeishuDocRecord,
+  FeishuMessageRecord,
+  FeishuSyncStatus,
   RealtimeEvent,
   Task,
   TaskStatus,
@@ -21,6 +24,7 @@ import { LoginGate } from './features/auth/LoginGate';
 import { KanbanBoard } from './features/board/KanbanBoard';
 import { TaskEditorModal } from './features/board/TaskEditorModal';
 import { BrainChatDrawer } from './features/chat/BrainChatDrawer';
+import { KnowledgeDrawer } from './features/knowledge/KnowledgeDrawer';
 import { SettingsModal } from './features/settings/SettingsModal';
 import { TriggerConfirmDrawer } from './features/triggers/TriggerConfirmDrawer';
 
@@ -29,6 +33,7 @@ export function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [pendingRuns, setPendingRuns] = useState<TriggerRun[]>([]);
   const [feishuStatus, setFeishuStatus] = useState<FeishuChannelStatus | null>(null);
+  const [feishuSyncStatus, setFeishuSyncStatus] = useState<FeishuSyncStatus | null>(null);
   const [nodes, setNodes] = useState<ConnectedNodeStatus[]>([]);
   const [cloudGeminiConfigured, setCloudGeminiConfigured] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
@@ -38,9 +43,13 @@ export function App() {
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [confirmDrawerOpen, setConfirmDrawerOpen] = useState(false);
+  const [knowledgeDrawerOpen, setKnowledgeDrawerOpen] = useState(false);
   const [chatDrawerOpen, setChatDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [latestTurnEvent, setLatestTurnEvent] = useState<BrainTurn | null>(null);
+  const [latestFeishuMessageEvent, setLatestFeishuMessageEvent] =
+    useState<FeishuMessageRecord | null>(null);
+  const [latestFeishuDocEvent, setLatestFeishuDocEvent] = useState<FeishuDocRecord | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const pushToast = useCallback(
@@ -56,16 +65,18 @@ export function App() {
 
   const loadWorkspaceData = useCallback(async (query = '') => {
     try {
-      const [taskList, pendingList, feishu, nodeRes, versionRes] = await Promise.all([
+      const [taskList, pendingList, feishu, feishuSync, nodeRes, versionRes] = await Promise.all([
         brainApi.listTasks(query),
         brainApi.listPendingRuns(),
         brainApi.getFeishuStatus(),
+        brainApi.getFeishuSyncStatus().catch(() => null),
         brainApi.listNodes(),
         brainApi.getVersionInfo(false).catch(() => null)
       ]);
       setTasks(taskList);
       setPendingRuns(pendingList);
       setFeishuStatus(feishu);
+      if (feishuSync) setFeishuSyncStatus(feishuSync);
       setNodes(nodeRes.nodes);
       setCloudGeminiConfigured(nodeRes.cloudGeminiConfigured);
       if (versionRes) setVersionInfo(versionRes);
@@ -98,10 +109,21 @@ export function App() {
 
     const handleEvent = (event: RealtimeEvent) => {
       if (event.type === 'task.created') {
+        let added = false;
         setTasks(prev => {
           if (prev.some(t => t.id === event.task.id)) return prev;
+          added = true;
           return [event.task, ...prev];
         });
+        if (added && event.task.source === 'feishu') {
+          pushToast({
+            tone: 'info',
+            title: '飞书自动新建任务',
+            description: event.task.sourceLabel
+              ? `${event.task.title}（${event.task.sourceLabel}）`
+              : event.task.title
+          });
+        }
         return;
       }
 
@@ -167,6 +189,21 @@ export function App() {
             ? prev.map(n => (n.nodeId === event.node.nodeId ? event.node : n))
             : [event.node, ...prev];
         });
+        return;
+      }
+
+      if (event.type === 'feishu.sync.updated') {
+        setFeishuSyncStatus(event.status);
+        return;
+      }
+
+      if (event.type === 'feishu.message.synced') {
+        setLatestFeishuMessageEvent(event.message);
+        return;
+      }
+
+      if (event.type === 'feishu.doc.synced') {
+        setLatestFeishuDocEvent(event.doc);
       }
     };
 
@@ -305,6 +342,7 @@ export function App() {
         pendingConfirmCount={pendingRuns.length}
         onlineNode={onlineNode}
         feishuStatus={feishuStatus}
+        feishuSyncStatus={feishuSyncStatus}
         hasUpdate={Boolean(versionInfo?.hasUpdate)}
         authRequired={authStatus.authRequired}
         onOpenNewTask={() => {
@@ -312,6 +350,7 @@ export function App() {
           setEditorOpen(true);
         }}
         onOpenConfirmDrawer={() => setConfirmDrawerOpen(true)}
+        onOpenKnowledgeDrawer={() => setKnowledgeDrawerOpen(true)}
         onOpenChatDrawer={() => setChatDrawerOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onLogout={() => {
@@ -351,6 +390,18 @@ export function App() {
         onClose={() => setConfirmDrawerOpen(false)}
         onConfirm={handleConfirmRun}
         onCancel={handleCancelRun}
+      />
+
+      <KnowledgeDrawer
+        open={knowledgeDrawerOpen}
+        syncStatus={feishuSyncStatus}
+        latestMessageEvent={latestFeishuMessageEvent}
+        latestDocEvent={latestFeishuDocEvent}
+        onSyncStatusChange={setFeishuSyncStatus}
+        onTaskCreated={task => {
+          setTasks(prev => (prev.some(t => t.id === task.id) ? prev : [task, ...prev]));
+        }}
+        onClose={() => setKnowledgeDrawerOpen(false)}
       />
 
       <BrainChatDrawer

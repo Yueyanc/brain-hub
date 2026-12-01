@@ -4,13 +4,29 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type {
+  DiscoveredFeishuDoc,
   FeishuChannelStatus,
   FeishuDriverMode,
   FeishuRecipient,
   SendChannelMessageInput
 } from '@brain-hub/protocol';
 import type { SettingRepository } from '@brain-hub/db';
-import type { FeishuChannelAdapter, SendMessageOutcome } from './channel-adapter.js';
+import type {
+  FeishuChannelAdapter,
+  FetchedFeishuDoc,
+  IncomingFeishuMessage,
+  ListChatMessagesParams,
+  SendMessageOutcome
+} from './channel-adapter.js';
+import {
+  buildFeishuChatAppLink,
+  extractFeishuMentions,
+  inferMarkdownTitle,
+  normalizeFeishuDocType,
+  normalizeFeishuTimestamp,
+  parseFeishuDocRef,
+  renderFeishuMessageContent
+} from './feishu-payload-parser.js';
 
 export interface FeishuAdapterConfig {
   mode: 'auto' | 'lark-cli' | 'openapi' | 'disabled';
@@ -18,6 +34,7 @@ export interface FeishuAdapterConfig {
   appId: string;
   appSecret: string;
   oauthRedirectUri: string;
+  oauthScopes?: string;
 }
 
 interface StoredFeishuOAuth {
@@ -32,7 +49,7 @@ interface StoredFeishuOAuth {
 const FEISHU_OAUTH_SETTING_KEY = 'feishu.oauth.user_token';
 const FEISHU_OPENAPI_BASE = 'https://open.feishu.cn/open-apis';
 
-function buildEnhancedPath(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function buildEnhancedPath(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const home = homedir();
   const extraDirs: string[] = [];
   const nvmDir = join(home, '.nvm', 'versions', 'node');
@@ -60,7 +77,7 @@ function buildEnhancedPath(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.Pro
   };
 }
 
-function resolveLarkCliBinary(env: NodeJS.ProcessEnv = process.env): string | null {
+export function resolveLarkCliBinary(env: NodeJS.ProcessEnv = process.env): string | null {
   if (env.LARK_CLI_BIN && existsSync(env.LARK_CLI_BIN)) return env.LARK_CLI_BIN;
   const enhanced = buildEnhancedPath(env);
   for (const dir of String(enhanced.PATH || '').split(delimiter).filter(Boolean)) {
@@ -296,7 +313,8 @@ export class HybridFeishuAdapter implements FeishuChannelAdapter {
     url.searchParams.set('state', state);
     url.searchParams.set(
       'scope',
-      'offline_access im:chat:read im:message.send_as_user im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user'
+      this.config.oauthScopes ||
+        'offline_access im:chat:read im:message:readonly im:message.send_as_user im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user'
     );
     return url.toString();
   }
@@ -390,12 +408,14 @@ export class HybridFeishuAdapter implements FeishuChannelAdapter {
       for (const item of p2pChats) {
         if (item.p2p_target_type !== 'user') continue;
         const openId = String(item.p2p_target_id ?? '');
+        const chatId = String(item.chat_id ?? '');
         const name = String(item.name ?? '').trim();
         if (!openId || !name || seen.has(openId)) continue;
         seen.add(openId);
         recipients.push({
           recipientType: 'open_id',
           recipientId: openId,
+          chatId: chatId || undefined,
           name,
           subtitle: '1v1 私聊联系人',
           chatType: 'p2p'
@@ -415,6 +435,7 @@ export class HybridFeishuAdapter implements FeishuChannelAdapter {
         recipients.push({
           recipientType: 'chat_id',
           recipientId: chatId,
+          chatId,
           name,
           subtitle: item.external ? '外部群聊' : '飞书群聊',
           chatType: 'group'
@@ -619,10 +640,509 @@ export class HybridFeishuAdapter implements FeishuChannelAdapter {
       .map(item => ({
         recipientType: 'chat_id' as const,
         recipientId: item.chat_id!,
+        chatId: item.chat_id!,
         name: item.name!,
         subtitle: item.external ? '外部群聊' : '飞书群聊',
         chatType: 'group' as const
       }));
+  }
+
+  async listChatMessages(params: ListChatMessagesParams): Promise<IncomingFeishuMessage[]> {
+    const driver = this.resolveDriverMode();
+    if (driver === 'disabled') return [];
+    if (driver === 'lark-cli') {
+      return this.listChatMessagesViaLarkCli(params);
+    }
+    return this.listChatMessagesViaOpenApi(params);
+  }
+
+  async listAvailableDocs(query = ''): Promise<DiscoveredFeishuDoc[]> {
+    const driver = this.resolveDriverMode();
+    if (driver === 'disabled') return [];
+    if (driver === 'lark-cli') {
+      return this.listAvailableDocsViaLarkCli(query);
+    }
+    return this.listAvailableDocsViaOpenApi(query);
+  }
+
+  async fetchDocumentContent(docRef: string): Promise<FetchedFeishuDoc> {
+    const driver = this.resolveDriverMode();
+    if (driver === 'disabled') {
+      throw new Error('飞书通道未启用，无法拉取云文档');
+    }
+    if (driver === 'lark-cli') {
+      return this.fetchDocumentViaLarkCli(docRef);
+    }
+    return this.fetchDocumentViaOpenApi(docRef);
+  }
+
+  private async listChatMessagesViaLarkCli(
+    params: ListChatMessagesParams
+  ): Promise<IncomingFeishuMessage[]> {
+    const bin = resolveLarkCliBinary();
+    if (!bin) return [];
+
+    const pageSize = String(Math.min(Math.max(params.limit ?? 30, 1), 50));
+    const useUserTarget =
+      params.recipientType === 'open_id' &&
+      params.recipientId &&
+      (!params.chatId || !params.chatId.startsWith('oc_'));
+
+    const baseArgs = ['im', '+chat-messages-list', '--no-reactions', '--order', 'desc', '--page-size', pageSize];
+    if (useUserTarget) {
+      baseArgs.push('--user-id', params.recipientId!);
+    } else {
+      baseArgs.push('--chat-id', params.chatId);
+    }
+    if (params.sinceIso) {
+      baseArgs.push('--start', params.sinceIso);
+    }
+
+    let res = await runLarkCliCommand(bin, this.config.larkCliProfile, [...baseArgs, '--as', 'user'], 25000);
+    if (!res.ok && !useUserTarget) {
+      res = await runLarkCliCommand(bin, this.config.larkCliProfile, [...baseArgs, '--as', 'bot'], 25000);
+    }
+    if (!res.ok) {
+      const errMsg = String(
+        (res.json?.error as Record<string, unknown> | undefined)?.message ||
+          res.json?.msg ||
+          res.stderr ||
+          res.stdout ||
+          '拉取飞书消息失败'
+      );
+      throw new Error(errMsg);
+    }
+
+    const data = res.json?.data as
+      | { chat_id?: string; messages?: Array<Record<string, unknown>> }
+      | undefined;
+    const rawList = Array.isArray(data?.messages) ? data.messages : [];
+    const resolvedChatId = String(data?.chat_id || params.chatId);
+
+    const out: IncomingFeishuMessage[] = [];
+    for (const item of rawList) {
+      if (item.deleted === true) continue;
+      const id = String(item.message_id ?? '');
+      if (!id) continue;
+
+      const msgType = String(item.msg_type ?? 'text');
+      const rawMentions = Array.isArray(item.mentions)
+        ? (item.mentions as Array<{ key?: string; id?: unknown; name?: string }>)
+        : [];
+      const mentions = extractFeishuMentions(rawMentions);
+      const content = renderFeishuMessageContent(msgType, item.content, rawMentions);
+      if (!content) continue;
+
+      const senderObj = (item.sender as Record<string, unknown> | undefined) ?? {};
+      const senderId = String(senderObj.id ?? senderObj.open_id ?? '');
+      const senderName = String(senderObj.name ?? senderObj.sender_name ?? '').trim();
+      const senderType: 'user' | 'bot' =
+        String(senderObj.sender_type ?? 'user') === 'app' ||
+        String(senderObj.sender_type ?? 'user') === 'bot'
+          ? 'bot'
+          : 'user';
+
+      out.push({
+        id,
+        chatId: resolvedChatId,
+        chatName: params.chatName,
+        chatType: params.chatType ?? 'group',
+        senderId,
+        senderName,
+        senderType,
+        msgType,
+        content,
+        mentions,
+        replyToMessageId: item.parent_id ? String(item.parent_id) : null,
+        threadId: item.thread_id ? String(item.thread_id) : null,
+        appLink: String(item.message_app_link || buildFeishuChatAppLink(resolvedChatId)),
+        sentAt: normalizeFeishuTimestamp(item.create_time)
+      });
+    }
+
+    return out;
+  }
+
+  private async listChatMessagesViaOpenApi(
+    params: ListChatMessagesParams
+  ): Promise<IncomingFeishuMessage[]> {
+    let token: string;
+    try {
+      token = await this.getUserAccessToken();
+    } catch {
+      token = await this.getTenantAccessToken();
+    }
+
+    const url = new URL(`${FEISHU_OPENAPI_BASE}/im/v1/messages`);
+    url.searchParams.set('container_id_type', 'chat');
+    url.searchParams.set('container_id', params.chatId);
+    url.searchParams.set('sort_type', 'ByCreateTimeDesc');
+    url.searchParams.set('page_size', String(Math.min(Math.max(params.limit ?? 30, 1), 50)));
+    if (params.sinceIso) {
+      const startSec = Math.floor(Date.parse(params.sinceIso) / 1000);
+      if (Number.isFinite(startSec) && startSec > 0) {
+        url.searchParams.set('start_time', String(startSec));
+      }
+    }
+
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const json = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      data?: { items?: Array<Record<string, unknown>> };
+    };
+    if (!res.ok || json.code !== 0) {
+      throw new Error(json.msg || `飞书拉取消息失败 (${res.status})`);
+    }
+
+    const items = Array.isArray(json.data?.items) ? json.data.items : [];
+    const out: IncomingFeishuMessage[] = [];
+
+    for (const item of items) {
+      if (item.deleted === true) continue;
+      const id = String(item.message_id ?? '');
+      if (!id) continue;
+
+      const msgType = String(item.msg_type ?? 'text');
+      const rawMentions = Array.isArray(item.mentions)
+        ? (item.mentions as Array<{ key?: string; id?: unknown; name?: string }>)
+        : [];
+      const mentions = extractFeishuMentions(rawMentions);
+      const bodyObj = (item.body as Record<string, unknown> | undefined) ?? {};
+      const content = renderFeishuMessageContent(msgType, bodyObj.content, rawMentions);
+      if (!content) continue;
+
+      const senderObj = (item.sender as Record<string, unknown> | undefined) ?? {};
+      const senderId = String(senderObj.id ?? '');
+      const senderType: 'user' | 'bot' =
+        String(senderObj.sender_type ?? 'user') === 'app' ||
+        String(senderObj.sender_type ?? 'user') === 'bot'
+          ? 'bot'
+          : 'user';
+
+      out.push({
+        id,
+        chatId: String(item.chat_id || params.chatId),
+        chatName: params.chatName,
+        chatType: params.chatType ?? 'group',
+        senderId,
+        senderName: String(senderObj.sender_name ?? '').trim(),
+        senderType,
+        msgType,
+        content,
+        mentions,
+        replyToMessageId: item.parent_id ? String(item.parent_id) : null,
+        threadId: item.thread_id ? String(item.thread_id) : null,
+        appLink: buildFeishuChatAppLink(String(item.chat_id || params.chatId)),
+        sentAt: normalizeFeishuTimestamp(item.create_time)
+      });
+    }
+
+    return out;
+  }
+
+  private async listAvailableDocsViaLarkCli(query: string): Promise<DiscoveredFeishuDoc[]> {
+    const bin = resolveLarkCliBinary();
+    if (!bin) return [];
+
+    const trimmed = query.trim();
+    const out: DiscoveredFeishuDoc[] = [];
+    const seen = new Set<string>();
+
+    if (trimmed) {
+      const searchRes = await runLarkCliCommand(
+        bin,
+        this.config.larkCliProfile,
+        ['docs', '+search', '--query', trimmed, '--as', 'user', '--page-size', '20'],
+        20000
+      );
+      const entities = this.extractCliDocItems(searchRes.json);
+      for (const item of entities) {
+        if (!seen.has(item.docToken)) {
+          seen.add(item.docToken);
+          out.push(item);
+        }
+      }
+      if (out.length > 0) return out;
+    }
+
+    const driveRes = await runLarkCliCommand(
+      bin,
+      this.config.larkCliProfile,
+      ['drive', 'files', 'list', '--as', 'user', '--params', JSON.stringify({ page_size: 40 })],
+      20000
+    );
+    const driveItems = this.extractCliDocItems(driveRes.json);
+    for (const item of driveItems) {
+      if (trimmed && !item.title.toLowerCase().includes(trimmed.toLowerCase())) continue;
+      if (!seen.has(item.docToken)) {
+        seen.add(item.docToken);
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  private extractCliDocItems(json: Record<string, unknown> | null): DiscoveredFeishuDoc[] {
+    if (!json) return [];
+    const data = (json.data as Record<string, unknown> | undefined) ?? {};
+    const candidates = [
+      data.files,
+      data.items,
+      data.docs_entities,
+      data.results,
+      data.nodes
+    ].find(Array.isArray) as Array<Record<string, unknown>> | undefined;
+
+    if (!candidates) return [];
+    const out: DiscoveredFeishuDoc[] = [];
+    for (const item of candidates) {
+      const typeRaw = String(item.type ?? item.docs_type ?? item.obj_type ?? 'docx').toLowerCase();
+      if (typeRaw === 'folder') continue;
+      const docToken = String(item.token ?? item.docs_token ?? item.obj_token ?? item.node_token ?? '').trim();
+      const title = String(item.name ?? item.title ?? '').trim();
+      if (!docToken || !title) continue;
+      out.push({
+        docToken,
+        docType: normalizeFeishuDocType(typeRaw),
+        title,
+        url: String(item.url ?? ''),
+        ownerName: String(item.owner_name ?? ''),
+        remoteUpdatedAt: item.modified_time
+          ? normalizeFeishuTimestamp(item.modified_time)
+          : item.update_time
+            ? normalizeFeishuTimestamp(item.update_time)
+            : null
+      });
+    }
+    return out;
+  }
+
+  private async listAvailableDocsViaOpenApi(query: string): Promise<DiscoveredFeishuDoc[]> {
+    let token: string;
+    try {
+      token = await this.getUserAccessToken();
+    } catch {
+      token = await this.getTenantAccessToken();
+    }
+
+    const trimmed = query.trim();
+    const out: DiscoveredFeishuDoc[] = [];
+    const seen = new Set<string>();
+
+    if (trimmed) {
+      try {
+        const searchRes = await fetch(`${FEISHU_OPENAPI_BASE}/suite/docs-api/search/object`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            search_key: trimmed,
+            count: 20,
+            offset: 0
+          })
+        });
+        const searchJson = (await searchRes.json()) as {
+          code?: number;
+          data?: { docs_entities?: Array<Record<string, unknown>> };
+        };
+        if (searchRes.ok && searchJson.code === 0 && Array.isArray(searchJson.data?.docs_entities)) {
+          for (const entity of searchJson.data.docs_entities) {
+            const docToken = String(entity.docs_token ?? '').trim();
+            const title = String(entity.title ?? '').trim();
+            if (!docToken || !title || seen.has(docToken)) continue;
+            seen.add(docToken);
+            out.push({
+              docToken,
+              docType: normalizeFeishuDocType(entity.docs_type),
+              title,
+              url: String(entity.url ?? ''),
+              ownerName: String(entity.owner_id ?? ''),
+              remoteUpdatedAt: null
+            });
+          }
+        }
+      } catch {
+        // Fall back to Drive list
+      }
+      if (out.length > 0) return out;
+    }
+
+    const driveRes = await fetch(`${FEISHU_OPENAPI_BASE}/drive/v1/files?page_size=50`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const driveJson = (await driveRes.json()) as {
+      code?: number;
+      data?: { files?: Array<Record<string, unknown>> };
+    };
+    if (!driveRes.ok || driveJson.code !== 0 || !Array.isArray(driveJson.data?.files)) {
+      return out;
+    }
+
+    for (const file of driveJson.data.files) {
+      const typeRaw = String(file.type ?? '').toLowerCase();
+      if (typeRaw === 'folder') continue;
+      const docToken = String(file.token ?? '').trim();
+      const title = String(file.name ?? '').trim();
+      if (!docToken || !title || seen.has(docToken)) continue;
+      if (trimmed && !title.toLowerCase().includes(trimmed.toLowerCase())) continue;
+      seen.add(docToken);
+      out.push({
+        docToken,
+        docType: normalizeFeishuDocType(typeRaw),
+        title,
+        url: String(file.url ?? ''),
+        ownerName: '',
+        remoteUpdatedAt: file.modified_time ? normalizeFeishuTimestamp(file.modified_time) : null
+      });
+    }
+    return out;
+  }
+
+  private async fetchDocumentViaLarkCli(docRef: string): Promise<FetchedFeishuDoc> {
+    const bin = resolveLarkCliBinary();
+    if (!bin) throw new Error('本机未找到 lark-cli');
+
+    const parsedRef = parseFeishuDocRef(docRef);
+    const args = ['docs', '+fetch', '--doc', docRef.trim(), '--doc-format', 'markdown'];
+
+    let res = await runLarkCliCommand(bin, this.config.larkCliProfile, [...args, '--as', 'user'], 30000);
+    if (!res.ok) {
+      res = await runLarkCliCommand(bin, this.config.larkCliProfile, [...args, '--as', 'bot'], 30000);
+    }
+    if (!res.ok) {
+      const errMsg = String(
+        (res.json?.error as Record<string, unknown> | undefined)?.message ||
+          res.json?.msg ||
+          res.stderr ||
+          res.stdout ||
+          '拉取飞书文档失败（请检查是否具备文档只读权限）'
+      );
+      throw new Error(errMsg);
+    }
+
+    const docObj =
+      ((res.json?.data as Record<string, unknown> | undefined)?.document as
+        | Record<string, unknown>
+        | undefined) ??
+      (res.json?.data as Record<string, unknown> | undefined) ??
+      {};
+
+    const contentMarkdown = String(docObj.content ?? docObj.markdown ?? '').trim();
+    const docToken = String(docObj.document_id ?? docObj.obj_token ?? parsedRef.docToken);
+    const title =
+      String(docObj.title ?? '').trim() ||
+      inferMarkdownTitle(contentMarkdown, `飞书文档 ${docToken.slice(0, 8)}`);
+
+    return {
+      docToken,
+      docType: parsedRef.docType,
+      title,
+      url: String(docObj.url ?? parsedRef.canonicalUrl ?? ''),
+      ownerName: String(docObj.owner_name ?? ''),
+      revisionId: docObj.revision_id != null ? String(docObj.revision_id) : null,
+      remoteUpdatedAt: docObj.update_time ? normalizeFeishuTimestamp(docObj.update_time) : null,
+      contentMarkdown
+    };
+  }
+
+  private async fetchDocumentViaOpenApi(docRef: string): Promise<FetchedFeishuDoc> {
+    let token: string;
+    try {
+      token = await this.getUserAccessToken();
+    } catch {
+      token = await this.getTenantAccessToken();
+    }
+
+    const parsedRef = parseFeishuDocRef(docRef);
+    let targetDocId = parsedRef.docToken;
+    let docType = parsedRef.docType;
+    let title = '';
+    let remoteUpdatedAt: string | null = null;
+
+    // Unwrap wiki node token to underlying docx obj_token
+    if (docType === 'wiki') {
+      const nodeRes = await fetch(
+        `${FEISHU_OPENAPI_BASE}/wiki/v2/spaces/get_node?token=${encodeURIComponent(targetDocId)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const nodeJson = (await nodeRes.json()) as {
+        code?: number;
+        msg?: string;
+        data?: {
+          node?: {
+            obj_token?: string;
+            obj_type?: string;
+            title?: string;
+            obj_edit_time?: string;
+          };
+        };
+      };
+      if (!nodeRes.ok || nodeJson.code !== 0 || !nodeJson.data?.node?.obj_token) {
+        throw new Error(nodeJson.msg || `读取飞书知识库节点失败 (${nodeRes.status})`);
+      }
+      targetDocId = nodeJson.data.node.obj_token;
+      docType = normalizeFeishuDocType(nodeJson.data.node.obj_type || 'docx');
+      title = nodeJson.data.node.title || '';
+      if (nodeJson.data.node.obj_edit_time) {
+        remoteUpdatedAt = normalizeFeishuTimestamp(nodeJson.data.node.obj_edit_time);
+      }
+    }
+
+    const [metaRes, contentRes] = await Promise.all([
+      fetch(`${FEISHU_OPENAPI_BASE}/docx/v1/documents/${encodeURIComponent(targetDocId)}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      }),
+      fetch(
+        `${FEISHU_OPENAPI_BASE}/docx/v1/documents/${encodeURIComponent(targetDocId)}/raw_content`,
+        {
+          headers: { Authorization: `Bearer ${token}` }
+        }
+      )
+    ]);
+
+    const metaJson = (await metaRes.json()) as {
+      code?: number;
+      msg?: string;
+      data?: { document?: { document_id?: string; revision_id?: number; title?: string } };
+    };
+    const contentJson = (await contentRes.json()) as {
+      code?: number;
+      msg?: string;
+      data?: { content?: string };
+    };
+
+    if (!contentRes.ok || contentJson.code !== 0) {
+      throw new Error(
+        contentJson.msg ||
+          metaJson.msg ||
+          `读取飞书文档内容失败 (${contentRes.status})，请确认已开通 docx:document:readonly 权限`
+      );
+    }
+
+    const contentMarkdown = String(contentJson.data?.content ?? '').trim();
+    const resolvedTitle =
+      metaJson.data?.document?.title?.trim() ||
+      title ||
+      inferMarkdownTitle(contentMarkdown, `飞书文档 ${targetDocId.slice(0, 8)}`);
+
+    return {
+      docToken: parsedRef.docType === 'wiki' ? parsedRef.docToken : targetDocId,
+      docType: parsedRef.docType,
+      title: resolvedTitle,
+      url: parsedRef.canonicalUrl || `https://feishu.cn/docx/${targetDocId}`,
+      ownerName: '',
+      revisionId:
+        metaJson.data?.document?.revision_id != null
+          ? String(metaJson.data.document.revision_id)
+          : null,
+      remoteUpdatedAt,
+      contentMarkdown
+    };
   }
 
   private async sendViaOpenApi(

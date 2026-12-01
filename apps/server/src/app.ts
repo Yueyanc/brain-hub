@@ -3,6 +3,7 @@ import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
   ChatRepository,
+  FeishuSyncRepository,
   NodeRepository,
   openBrainDatabase,
   SettingRepository,
@@ -20,11 +21,13 @@ import { NodeWsGateway } from './realtime/node-ws-gateway.js';
 import { registerAuthRoutes } from './routes/auth-routes.js';
 import { registerChannelRoutes } from './routes/channel-routes.js';
 import { registerChatRoutes } from './routes/chat-routes.js';
+import { registerFeishuSyncRoutes } from './routes/feishu-sync-routes.js';
 import { registerNodeRoutes } from './routes/node-routes.js';
 import { registerStreamRoutes } from './routes/stream-routes.js';
 import { registerSystemRoutes } from './routes/system-routes.js';
 import { registerTaskRoutes } from './routes/task-routes.js';
 import { registerTriggerRoutes } from './routes/trigger-routes.js';
+import { FeishuSyncService } from './sync/feishu-sync-service.js';
 import { VersionService, type ReleaseFetcher } from './system/version-service.js';
 import { TriggerDispatcher } from './workflows/trigger-dispatcher.js';
 
@@ -33,6 +36,7 @@ export interface BrainHubRuntime {
   db: BrainDatabase;
   eventBus: RealtimeEventBus;
   nodeGateway: NodeWsGateway;
+  feishuSyncService: FeishuSyncService;
   close(): Promise<void>;
 }
 
@@ -53,13 +57,30 @@ export async function createBrainHubServer(
   const chatRepo = new ChatRepository(db);
   const nodeRepo = new NodeRepository(db);
   const settingRepo = new SettingRepository(db);
+  const feishuSyncRepo = new FeishuSyncRepository(db);
 
   const eventBus = new RealtimeEventBus();
   const nodeGateway = new NodeWsGateway(config.nodeToken, nodeRepo, eventBus);
   const feishuAdapter =
     options.feishuAdapter ?? new HybridFeishuAdapter(config.feishu, settingRepo);
 
-  const brainRouter = new BrainRouter(chatRepo, taskRepo, nodeGateway, eventBus, config.gemini);
+  const brainRouter = new BrainRouter(
+    chatRepo,
+    taskRepo,
+    nodeGateway,
+    eventBus,
+    config.gemini,
+    feishuSyncRepo
+  );
+  const feishuSyncService = new FeishuSyncService(
+    config.feishu,
+    feishuAdapter,
+    feishuSyncRepo,
+    taskRepo,
+    settingRepo,
+    eventBus,
+    brainRouter
+  );
   const triggerDispatcher = new TriggerDispatcher(
     taskRepo,
     triggerRepo,
@@ -106,6 +127,7 @@ export async function createBrainHubServer(
   });
   registerTriggerRoutes(app, { triggerRepo, triggerDispatcher });
   registerChannelRoutes(app, { feishuAdapter });
+  registerFeishuSyncRoutes(app, { feishuSyncService });
   registerChatRoutes(app, { chatRepo, brainRouter });
   registerNodeRoutes(app, {
     nodeGateway,
@@ -133,12 +155,17 @@ export async function createBrainHubServer(
     nodeGateway.handleUpgrade(request, socket, head);
   });
 
+  // Start background Feishu real-time listener / incremental pollers if enabled in persisted settings
+  feishuSyncService.start();
+
   return {
     app,
     db,
     eventBus,
     nodeGateway,
+    feishuSyncService,
     async close() {
+      feishuSyncService.stop();
       nodeGateway.closeAll();
       await app.close();
       db.close();

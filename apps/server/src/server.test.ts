@@ -1,13 +1,30 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { FeishuChannelStatus, FeishuRecipient, SendChannelMessageInput } from '@brain-hub/protocol';
+import type {
+  DiscoveredFeishuDoc,
+  FeishuChannelStatus,
+  FeishuDriverMode,
+  FeishuRecipient,
+  SendChannelMessageInput
+} from '@brain-hub/protocol';
 import { WebSocket } from 'ws';
 import { createBrainHubServer, type BrainHubRuntime } from './app.js';
-import type { FeishuChannelAdapter, SendMessageOutcome } from './channels/channel-adapter.js';
+import type {
+  FeishuChannelAdapter,
+  FetchedFeishuDoc,
+  IncomingFeishuMessage,
+  SendMessageOutcome
+} from './channels/channel-adapter.js';
 import type { ServerConfig } from './config.js';
 
 class StubFeishuAdapter implements FeishuChannelAdapter {
   public readonly sentMessages: SendChannelMessageInput[] = [];
   public failNextSend = false;
+  public mockMessages: IncomingFeishuMessage[] = [];
+  public mockDocs = new Map<string, FetchedFeishuDoc>();
+
+  resolveDriverMode(): FeishuDriverMode {
+    return 'openapi';
+  }
 
   async getStatus(): Promise<FeishuChannelStatus> {
     return {
@@ -60,6 +77,30 @@ class StubFeishuAdapter implements FeishuChannelAdapter {
   async exchangeOAuthCode(): Promise<{ ok: boolean }> {
     return { ok: true };
   }
+
+  async listChatMessages(): Promise<IncomingFeishuMessage[]> {
+    return this.mockMessages;
+  }
+
+  async listAvailableDocs(): Promise<DiscoveredFeishuDoc[]> {
+    return [...this.mockDocs.values()].map(d => ({
+      docToken: d.docToken,
+      docType: d.docType,
+      title: d.title,
+      url: d.url,
+      ownerName: d.ownerName,
+      remoteUpdatedAt: d.remoteUpdatedAt
+    }));
+  }
+
+  async fetchDocumentContent(docRef: string): Promise<FetchedFeishuDoc> {
+    for (const doc of this.mockDocs.values()) {
+      if (docRef.includes(doc.docToken) || docRef === doc.url) {
+        return doc;
+      }
+    }
+    throw new Error('模拟文档未找到');
+  }
 }
 
 function makeTestConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
@@ -76,7 +117,8 @@ function makeTestConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
       larkCliProfile: 'brain',
       appId: '',
       appSecret: '',
-      oauthRedirectUri: ''
+      oauthRedirectUri: '',
+      oauthScopes: ''
     },
     gemini: { apiKey: '', model: 'gemini-2.5-flash' },
     build: {
@@ -369,5 +411,141 @@ describe('@brain-hub/server end-to-end invariants', () => {
     });
 
     gen2.ws.close();
+  });
+
+  it('syncs Feishu messages & docs, auto-extracts tasks with pre-bound reply trigger, and avoids duplicates on re-sync', async () => {
+    const feishu = new StubFeishuAdapter();
+    feishu.mockMessages = [
+      {
+        id: 'om_sync_noise',
+        chatId: 'oc_dev',
+        chatName: '核心研发群',
+        chatType: 'group',
+        senderId: 'ou_wang',
+        senderName: '王总',
+        senderType: 'user',
+        msgType: 'text',
+        content: '收到，辛苦！',
+        mentions: [],
+        replyToMessageId: null,
+        threadId: null,
+        appLink: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_dev',
+        sentAt: '2026-12-01T08:00:00.000Z'
+      },
+      {
+        id: 'om_sync_task',
+        chatId: 'oc_dev',
+        chatName: '核心研发群',
+        chatType: 'group',
+        senderId: 'ou_wang',
+        senderName: '王总',
+        senderType: 'user',
+        msgType: 'text',
+        content: '@陈卓 麻烦今天下班前帮忙部署 Brain Hub v0.2',
+        mentions: [{ id: 'ou_owner', name: '陈卓' }],
+        replyToMessageId: null,
+        threadId: null,
+        appLink: 'https://applink.feishu.cn/client/chat/open?openChatId=oc_dev',
+        sentAt: '2026-12-01T08:05:00.000Z'
+      }
+    ];
+    feishu.mockDocs.set('docx_release_v2', {
+      docToken: 'docx_release_v2',
+      docType: 'docx',
+      title: 'v0.2 发版检查清单',
+      url: 'https://example.feishu.cn/docx/docx_release_v2',
+      ownerName: '陈卓',
+      revisionId: '3',
+      remoteUpdatedAt: '2026-12-01T07:50:00.000Z',
+      contentMarkdown: '# 发版步骤\n先验证飞书实时同步与文档搜索索引。'
+    });
+
+    const runtime = await createBrainHubServer({ config: makeTestConfig(), feishuAdapter: feishu });
+    runtimes.push(runtime);
+
+    // Configure watched chat
+    const cfgRes = await runtime.app.inject({
+      method: 'PUT',
+      url: '/api/feishu-sync/config',
+      payload: {
+        autoExtractTasks: true,
+        autoBindReplyTrigger: true,
+        watchedChats: [
+          {
+            chatId: 'oc_dev',
+            name: '核心研发群',
+            chatType: 'group',
+            recipientType: 'chat_id',
+            recipientId: 'oc_dev',
+            autoExtractTasks: true
+          }
+        ]
+      }
+    });
+    expect(cfgRes.statusCode).toBe(200);
+
+    // Sync messages -> 2 synced, 1 auto-created task (noise skipped)
+    const syncRes = await runtime.app.inject({
+      method: 'POST',
+      url: '/api/feishu-sync/messages/sync',
+      payload: {}
+    });
+    expect(syncRes.statusCode).toBe(200);
+    const syncBody = syncRes.json() as {
+      result: { syncedCount: number; newCount: number; createdTaskCount: number };
+    };
+    expect(syncBody.result.syncedCount).toBe(2);
+    expect(syncBody.result.newCount).toBe(2);
+    expect(syncBody.result.createdTaskCount).toBe(1);
+
+    // Second sync is idempotent (0 new messages, 0 duplicate tasks)
+    const resync = await runtime.app.inject({
+      method: 'POST',
+      url: '/api/feishu-sync/messages/sync',
+      payload: {}
+    });
+    expect(
+      (resync.json() as { result: { newCount: number; createdTaskCount: number } }).result
+    ).toMatchObject({ newCount: 0, createdTaskCount: 0 });
+
+    // Auto-created task is on the board with a pre-bound confirm reply trigger
+    const tasksRes = await runtime.app.inject({ method: 'GET', url: '/api/tasks' });
+    const { tasks } = tasksRes.json() as {
+      tasks: Array<{
+        id: string;
+        source: string;
+        sourceRef: string;
+        triggers: Array<{ executionMode: string; config: { kind: string; replyToMessageId?: string } }>;
+      }>;
+    };
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.source).toBe('feishu');
+    expect(tasks[0]?.sourceRef).toBe('om_sync_task');
+    expect(tasks[0]?.triggers[0]?.executionMode).toBe('confirm');
+    expect(tasks[0]?.triggers[0]?.config.replyToMessageId).toBe('om_sync_task');
+
+    // Import Feishu doc & verify unified search finds both message and doc
+    const importRes = await runtime.app.inject({
+      method: 'POST',
+      url: '/api/feishu-sync/docs/import',
+      payload: { docRef: 'https://example.feishu.cn/docx/docx_release_v2' }
+    });
+    expect(importRes.statusCode).toBe(201);
+
+    const searchRes = await runtime.app.inject({
+      method: 'GET',
+      url: `/api/feishu-sync/search?q=${encodeURIComponent('发版')}`
+    });
+    expect(searchRes.statusCode).toBe(200);
+    const { hits } = searchRes.json() as { hits: Array<{ kind: string; id: string }> };
+    expect(hits.some(h => h.kind === 'doc' && h.id === 'docx_release_v2')).toBe(true);
+
+    // Manual 1-click conversion on the skipped message works cleanly
+    const manualConvert = await runtime.app.inject({
+      method: 'POST',
+      url: '/api/feishu-sync/messages/om_sync_noise/create-task',
+      payload: {}
+    });
+    expect(manualConvert.statusCode).toBe(201);
   });
 });

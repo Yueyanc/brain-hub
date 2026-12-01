@@ -19,7 +19,7 @@ RUN pnpm build
 RUN pnpm --filter @brain-hub/server deploy --prod --legacy /prod/server
 
 FROM node:24-slim AS runtime
-ARG VERSION=v0.1.0-dev
+ARG VERSION=v0.2.0-dev
 ARG COMMIT_SHA=unknown
 ARG BUILD_DATE=""
 ARG BUILD_TYPE=release

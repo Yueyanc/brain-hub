@@ -6,8 +6,14 @@ import type {
   ConfirmTriggerRunInput,
   ConnectedNodeStatus,
   CreateTaskInput,
+  DiscoveredFeishuDoc,
   FeishuChannelStatus,
+  FeishuDocRecord,
+  FeishuMessageExtractionStatus,
+  FeishuMessageRecord,
   FeishuRecipient,
+  FeishuSyncStatus,
+  KnowledgeSearchHit,
   MoveTaskInput,
   MoveTaskResponse,
   OpsActionRecord,
@@ -15,6 +21,7 @@ import type {
   Task,
   TriggerRollbackInput,
   TriggerRun,
+  UpdateFeishuSyncConfigInput,
   UpdateTaskInput,
   VersionInfo
 } from '@brain-hub/protocol';
@@ -231,5 +238,113 @@ export const brainApi = {
       body: JSON.stringify(input)
     });
     return data.action;
+  },
+
+  async getFeishuSyncStatus(): Promise<FeishuSyncStatus> {
+    const data = await requestJson<{ status: FeishuSyncStatus }>('/api/feishu-sync/status');
+    return data.status;
+  },
+
+  async updateFeishuSyncConfig(patch: UpdateFeishuSyncConfigInput): Promise<FeishuSyncStatus> {
+    const data = await requestJson<{ status: FeishuSyncStatus }>('/api/feishu-sync/config', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    });
+    return data.status;
+  },
+
+  syncFeishuMessagesNow(input?: {
+    chatId?: string;
+    limit?: number;
+  }): Promise<{
+    result: { syncedCount: number; newCount: number; createdTaskCount: number; errors: string[] };
+    status: FeishuSyncStatus;
+  }> {
+    return requestJson('/api/feishu-sync/messages/sync', {
+      method: 'POST',
+      body: JSON.stringify(input ?? {})
+    });
+  },
+
+  async listFeishuMessages(params?: {
+    q?: string;
+    chatId?: string;
+    status?: FeishuMessageExtractionStatus;
+    limit?: number;
+  }): Promise<FeishuMessageRecord[]> {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.chatId) qs.set('chatId', params.chatId);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const data = await requestJson<{ messages: FeishuMessageRecord[] }>(
+      `/api/feishu-sync/messages${suffix}`
+    );
+    return data.messages;
+  },
+
+  createTaskFromFeishuMessage(
+    messageId: string
+  ): Promise<{ task: Task; message: FeishuMessageRecord }> {
+    return requestJson(`/api/feishu-sync/messages/${encodeURIComponent(messageId)}/create-task`, {
+      method: 'POST',
+      body: '{}'
+    });
+  },
+
+  async discoverFeishuDocs(query = ''): Promise<DiscoveredFeishuDoc[]> {
+    const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    const data = await requestJson<{ docs: DiscoveredFeishuDoc[] }>(
+      `/api/feishu-sync/docs/discover${qs}`
+    );
+    return data.docs;
+  },
+
+  importFeishuDoc(
+    docRef: string,
+    addToWatchList = true
+  ): Promise<{ doc: FeishuDocRecord; changed: boolean; status: FeishuSyncStatus }> {
+    return requestJson('/api/feishu-sync/docs/import', {
+      method: 'POST',
+      body: JSON.stringify({ docRef, addToWatchList })
+    });
+  },
+
+  syncFeishuDocsNow(docToken?: string): Promise<{
+    result: { syncedCount: number; updatedCount: number; errors: string[] };
+    status: FeishuSyncStatus;
+  }> {
+    return requestJson('/api/feishu-sync/docs/sync', {
+      method: 'POST',
+      body: JSON.stringify(docToken ? { docToken } : {})
+    });
+  },
+
+  async listFeishuDocs(query = ''): Promise<FeishuDocRecord[]> {
+    const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    const data = await requestJson<{ docs: FeishuDocRecord[] }>(`/api/feishu-sync/docs${qs}`);
+    return data.docs;
+  },
+
+  async getFeishuDoc(docToken: string): Promise<FeishuDocRecord> {
+    const data = await requestJson<{ doc: FeishuDocRecord }>(
+      `/api/feishu-sync/docs/${encodeURIComponent(docToken)}`
+    );
+    return data.doc;
+  },
+
+  deleteFeishuDoc(docToken: string): Promise<{ ok: boolean; status: FeishuSyncStatus }> {
+    return requestJson(`/api/feishu-sync/docs/${encodeURIComponent(docToken)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  async searchFeishuKnowledge(query: string, limit = 12): Promise<KnowledgeSearchHit[]> {
+    const qs = new URLSearchParams({ q: query, limit: String(limit) });
+    const data = await requestJson<{ hits: KnowledgeSearchHit[] }>(
+      `/api/feishu-sync/search?${qs.toString()}`
+    );
+    return data.hits;
   }
 };

@@ -17,9 +17,14 @@ const ServerEnvSchema = z.object({
   FEISHU_APP_ID: z.string().default(''),
   FEISHU_APP_SECRET: z.string().default(''),
   FEISHU_OAUTH_REDIRECT_URI: z.string().default(''),
+  FEISHU_OAUTH_SCOPES: z
+    .string()
+    .default(
+      'offline_access im:chat:read im:message:readonly im:message.send_as_user im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user'
+    ),
   GEMINI_API_KEY: z.string().default(''),
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
-  BRAIN_HUB_VERSION: z.string().default('v0.1.0-dev'),
+  BRAIN_HUB_VERSION: z.string().default('v0.2.0-dev'),
   BRAIN_HUB_COMMIT: z.string().default('local'),
   BRAIN_HUB_BUILD_DATE: z.string().default(''),
   BRAIN_HUB_BUILD_TYPE: z.enum(['release', 'source']).default('source'),
@@ -40,6 +45,7 @@ export interface ServerConfig {
     appId: string;
     appSecret: string;
     oauthRedirectUri: string;
+    oauthScopes: string;
   };
   gemini: {
     apiKey: string;
@@ -75,14 +81,15 @@ export function loadServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       larkCliProfile: parsed.FEISHU_LARK_CLI_PROFILE.trim() || 'brain',
       appId: parsed.FEISHU_APP_ID.trim(),
       appSecret: parsed.FEISHU_APP_SECRET.trim(),
-      oauthRedirectUri: parsed.FEISHU_OAUTH_REDIRECT_URI.trim()
+      oauthRedirectUri: parsed.FEISHU_OAUTH_REDIRECT_URI.trim(),
+      oauthScopes: parsed.FEISHU_OAUTH_SCOPES.trim()
     },
     gemini: {
       apiKey: parsed.GEMINI_API_KEY.trim(),
       model: parsed.GEMINI_MODEL.trim() || 'gemini-2.5-flash'
     },
     build: {
-      version: parsed.BRAIN_HUB_VERSION.trim() || 'v0.1.0-dev',
+      version: parsed.BRAIN_HUB_VERSION.trim() || 'v0.2.0-dev',
       commitSha: parsed.BRAIN_HUB_COMMIT.trim() || 'local',
       buildDate: parsed.BRAIN_HUB_BUILD_DATE.trim(),
       buildType: parsed.BRAIN_HUB_BUILD_TYPE,
